@@ -3,16 +3,9 @@
 //   await import('https://cdn.jsdelivr.net/gh/NLKASHEI/233456@FINA/缄默之秋配置小助手.min.js?t=' + Date.now())
 // ═══════════════════════════════════════════════════════════
 
-const JMZQ_VERSION = '3.6.5';
-const JMZQ_RELEASE_MARKER = 'JMZQ_RELEASE:3.6.5';
+const JMZQ_VERSION = '3.6.6';
+const JMZQ_RELEASE_MARKER = 'JMZQ_RELEASE:3.6.6';
 const EXTRA_MODEL_RECOMMENDATION = 'Gemini 3.8F / Doubao Seed 2.1 Lite / GLM 5.3F';
-const JMZQ_CDN_URL = 'https://cdn.jsdelivr.net/gh/NLKASHEI/233456@FINA/缄默之秋配置小助手.min.js';
-const JMZQ_RELEASE_CDN_ROOT = 'https://cdn.jsdelivr.net/gh/NLKASHEI/233456@';
-const JMZQ_LATEST_SCRIPT_URLS = [
-  'https://raw.githubusercontent.com/NLKASHEI/233456/FINA/缄默之秋配置小助手.min.js',
-  JMZQ_CDN_URL,
-  'https://testingcf.jsdelivr.net/gh/NLKASHEI/233456@FINA/缄默之秋配置小助手.min.js',
-];
 const WORLDBOOK_NAME = '缄默之秋3.5';
 // 首选新名称，同时兼容已经导入过的旧名称，避免助手把实际世界书误判为“未选择”。
 const WORLDBOOK_ALIASES = [
@@ -34,21 +27,71 @@ const WORLDBOOK_ALIASES = [
 ];
 const p = window.parent || window;
 
-// 防重复加载
-if (!p._jmzqLoaded) { p._jmzqLoaded = true; p._jmzqRelease = JMZQ_RELEASE_MARKER;
+// 升级只替换本模块。小手机及酒馆的脚本树、页面和 iframe 均不参与交接。
+const JMZQ_PROTOCOL = 'jmzq-stage-v1';
+function jmzqContext() {
+  return p.SillyTavern?.getContext?.() || SillyTavern.getContext?.() || SillyTavern;
+}
 
-// 清理旧实例
-{
-  const old = ['jmzq-bubble', 'jmzq-panel', 'jmzq-style', 'jmzq-super-event-modal'];
-  for (const id of old) { const el = p.document.getElementById(id); if (el) el.remove(); }
-  if (typeof p._jmzqCleanup === 'function') try { p._jmzqCleanup(); } catch(e) {}
-  if (typeof p._jmzqWindowCleanup === 'function') {
-    try { window.removeEventListener('pagehide', p._jmzqWindowCleanup); } catch(e) {}
-    try { window.removeEventListener('beforeunload', p._jmzqWindowCleanup); } catch(e) {}
+async function activateJmzq(release) {
+  if (!['main','master','open','experiment','FINA','备份'].includes(release.branch)) throw Error('无效更新分支');
+  if (p._jmzqLoaded) throw Error('小助手已运行');
+  const helperLifetime = new AbortController();
+  const cleaners = [];
+  function dispose() {
+    if (helperLifetime.signal.aborted) return;
+    helperLifetime.abort();
+    for (const clean of cleaners.reverse()) {
+      try { clean(); } catch (e) { console.warn('[缄默之秋小助手] 清理失败', e); }
+    }
+    if (window._jmzqCleanupAll === dispose) delete window._jmzqCleanupAll;
+    if (p._jmzqLoaded === dispose) delete p._jmzqLoaded;
   }
-  delete p._jmzqCleanup;
-  delete p._jmzqWindowCleanup;
-  delete p._jmzqLastResult;
+  p._jmzqLoaded = window._jmzqCleanupAll = dispose;
+  for (const type of ['pagehide', 'beforeunload']) {
+    window.addEventListener(type, dispose, { once: true, signal: helperLifetime.signal });
+  }
+  try {
+    await mountJmzq(release, helperLifetime, cleaners, dispose);
+    if (helperLifetime.signal.aborted || p._jmzqLoaded !== dispose) throw Error('已卸载');
+    return { version: JMZQ_VERSION, dispose };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
+
+async function mountJmzq(release, helperLifetime, cleaners, dispose) {
+
+  p._jmzqRelease = JMZQ_RELEASE_MARKER;
+  p._jmzqWindowCleanup = dispose;
+  const ownedIds = ['jmzq-bubble','jmzq-panel','jmzq-confirm-overlay','jmzq-super-event-modal','jmzq-style'];
+  const removeNodes = () => ownedIds.forEach(id => p.document.getElementById(id)?.remove());
+  removeNodes();
+  cleaners.push(() => {
+    try { p._jmzqCleanup?.(); } finally {
+      removeNodes();
+      delete p._jmzqCleanup;
+      delete p._jmzqWindowCleanup;
+      delete p._jmzqRelease;
+      delete p._jmzqLastResult;
+      delete p._jmzqAutoSwitch;
+      delete p._jmzqDirectorDebug;
+      delete p._jmzqContestDebug;
+    }
+  });
+
+let pendingParentCalls = 0, pendingConfig = 0;
+function listen(evt, fn) {
+  const guarded = (...args) => {
+    if (!helperLifetime.signal.aborted) return fn(...args);
+  };
+  const handle = eventOn(evt, guarded);
+  cleaners.push(() => {
+    if (typeof handle?.stop === 'function') handle.stop();
+    else if (typeof eventRemoveListener === 'function') eventRemoveListener(evt, guarded);
+    else if (typeof eventOff === 'function') eventOff(evt, guarded);
+  });
 }
 
 // ═══════════════ 核心：在父页面上下文执行代码 ═══════════════
@@ -56,6 +99,7 @@ if (!p._jmzqLoaded) { p._jmzqLoaded = true; p._jmzqRelease = JMZQ_RELEASE_MARKER
 // 请求上下文问题失败。解决办法：往父页面注入 <script> 标签，
 // 在父页面原生上下文中执行操作，结果通过 CustomEvent 回传。
 function runInParent(fnString, timeoutMs = 10000) {
+  pendingParentCalls++;
   return new Promise((resolve, reject) => {
     const token = 'jmzq_' + Date.now() + '_' + Math.random().toString(36).slice(2);
     let settled = false;
@@ -63,6 +107,7 @@ function runInParent(fnString, timeoutMs = 10000) {
     const finish = (error, result) => {
       if (settled) return;
       settled = true;
+      pendingParentCalls--;
       p.document.removeEventListener('jmzq-result', handler);
       if (timer) clearTimeout(timer);
       if (error) reject(error);
@@ -108,15 +153,18 @@ function runInParent(fnString, timeoutMs = 10000) {
 // ═══════════════ 世界书名称解析 ═══════════════
 // TavernHelper 已挂载在 iframe window 上，读取操作直接调用即可，无需 runInParent 注入父页面
 
-let _jmzqManualWbName = null;  // 用户手动选择的世界书名（自动检测失败后的兜底）
+let _jmzqManualWbName = release.view?.worldbook || null;  // 用户手动选择的世界书名（自动检测失败后的兜底）
 let _mvuOutputFormatEnabled = false; // 随AI输出模式下的输出格式强化条目是否开启
 
+function isOutputFormatEntry(entry) {
+  return !isTavernDBEntry(entry) && /^\[mvu_update\]变量输出格式强[化调]$/.test((entry.comment || entry.name || entry.title || '').trim());
+}
 // 输出格式强化仅供“随AI输出”模式使用；额外模型模式已有末端强制任务，必须关闭以免重复。
 async function syncOutputFormatFlag() {
   try {
     const wbName = await api_resolveWorldbookName();
     const entries = wbName ? await api_getWorldbook(wbName) : [];
-    const entry = entries.find(x => (x.comment || x.name || x.title) === '[mvu_update]变量输出格式强化');
+    const entry = entries.find(isOutputFormatEntry);
     _mvuOutputFormatEnabled = !!entry && (entry.enabled === true || entry.disable === false);
   } catch (_) {
     _mvuOutputFormatEnabled = false;
@@ -220,15 +268,6 @@ async function api_replaceWorldbook(name, entriesModifier) {
   await entriesModifier(entries.filter(entry => !isTavernDBEntry(entry)));
   await TavernHelper.replaceWorldbook(name, entries);
   return await api_getWorldbook(name);
-}
-
-// 角色脚本树操作
-async function api_getScriptTrees() {
-  return await TavernHelper.getScriptTrees({ type: 'character' });
-}
-async function api_updateScriptTrees(modifier) {
-  if (typeof modifier !== 'function') throw new TypeError('脚本树修改器必须是函数');
-  return await TavernHelper.updateScriptTreesWith(modifier, { type: 'character' });
 }
 
 // --- CSS（注入到父页面 · 宣纸暖白风格） ---
@@ -659,8 +698,46 @@ CSS.textContent = `
   .jmzq-dark .jmzq-panel .status-dot.missing { background: #4a4030; }
   .jmzq-dark .jmzq-panel .status-label { color: #a09070 !important; }
 
+  #jmzq-panel.jmzq-updating { z-index:1000003 !important; }
+  #jmzq-panel .jmzq-header button { white-space:nowrap; }
+  #jmzq-update-mask[hidden] { display:none!important; }
+  #jmzq-update-mask { position:absolute; inset:0; z-index:10; display:grid; place-items:center; background:rgba(1,5,11,.65); backdrop-filter:blur(1.6px); }
+  #jmzq-update-dialog { box-sizing:border-box; width:calc(100% - 32px); max-height:calc(100% - 24px); overflow:auto; overscroll-behavior:contain; padding:0 16px 16px; border-radius:12px; border:1px solid #38445a; box-shadow:0 12px 32px #010309c0; background:linear-gradient(150deg,#151d2b,#0c121c 64%); color:#acbdd4; font:12px/1.5 "Microsoft YaHei",sans-serif; text-shadow:none; outline:none; }
+  #jmzq-update-dialog svg { width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  #jmzq-update-dialog span { display:flex; align-items:center; gap:6px; }
+  .jmzq-update-caption,.jmzq-update-row { display:flex; justify-content:space-between; align-items:center; min-height:31px; }
+  .jmzq-update-caption { padding:9px 0; margin-bottom:8px; border-bottom:1px solid #283142; color:#dfbd68; font-size:14px; font-weight:600; }
+  #jmzq-update-close { padding:0; width:28px; height:28px; background:transparent; border:0; font-size:19px; color:#acbdd4; cursor:pointer; margin-right:-6px; }
+  .jmzq-update-row b { color:#d5e2f0; font-size:13px; }
+  #jmzq-update-dialog .jmzq-update-auto { position:relative; margin:6px 0 12px; padding-top:8px; border-top:1px solid #283142; cursor:pointer; }
+  #jmzq-update-dialog .jmzq-update-auto span { display:block; }
+  #jmzq-update-hint { display:block; color:#859bb8; font-size:11px; }
+  #jmzq-update-dialog #jmzq-auto-update { position:absolute; opacity:0; right:0; width:40px; height:28px; margin:0; cursor:pointer; }
+  .jmzq-update-auto i { width:28px; height:16px; border-radius:12px; background:#354359; pointer-events:none; }
+  .jmzq-update-auto i:after { content:''; display:block; margin:2px; width:12px; height:12px; border-radius:50%; background:#cdd9e8; }
+  #jmzq-auto-update:checked + i { background:#dbb85a; }
+  #jmzq-auto-update:checked + i:after { transform:translateX(12px); background:#201b12; }
+  #jmzq-auto-update:focus-visible + i { outline:2px solid #e5cc7a; outline-offset:3px; }
+  #jmzq-check-update { width:100%; min-height:34px; border-radius:6px; border:1px solid #2b415c; background:#152238; color:#d3e0f5; cursor:pointer; font:inherit; }
+  #jmzq-check-update:disabled { opacity:.7; cursor:wait; }
+  #jmzq-update-dialog[data-result="latest"] #jmzq-check-update { color:#87cdb5; border-color:#1a3d36; background:#0c201f; }
+  #jmzq-update-dialog[data-result="latest"] #jmzq-update-remote { color:#87cdb5; }
+  #jmzq-update-dialog[data-result="new"] #jmzq-check-update { color:#f2d483; border-color:#674f22; background:#2b2415; }
+  #jmzq-update-dialog[data-result="new"] #jmzq-update-remote { color:#f2d483; }
+  #jmzq-update-status:not(:empty) { margin-top:7px; text-align:center; font-size:11px; }
+  @media (max-width:330px) { #jmzq-panel .jmzq-header-title { font-size:14px; letter-spacing:0; } }
+
+  #jmzq-panel .jmzq-header-title { font-size:clamp(12px,3.8vw,15px); letter-spacing:0; }
+  #jmzq-panel:not(.jmzq-dark) #jmzq-update-dialog { background:#fff9ec; color:#5a4028; border-color:#b69c76; }
+  #jmzq-panel:not(.jmzq-dark) #jmzq-update-dialog :is(b,small,button,.jmzq-update-caption,#jmzq-update-remote,#jmzq-update-status) { color:#77542a; border-color:#d7c6ad; }
+  #jmzq-panel:not(.jmzq-dark) #jmzq-check-update { background:#f4ead7; }
+  #jmzq-panel:not(.jmzq-dark) #jmzq-update-auto:checked + i { background:#af791f; }
+  #jmzq-panel:not(.jmzq-dark) #jmzq-update-dialog .jmzq-update-auto { border-color:#d7c6ad; }
+  #jmzq-panel.jmzq-dark #jmzq-update-dialog { background:#1a1814; color:#c8b898; border-color:#66563e; }
+  @media(max-width:360px) { #jmzq-panel .jmzq-header .jmzq-btn.xs { padding:4px 5px!important; } }
 `;
 p.document.head.appendChild(CSS);
+cleaners.push(() => CSS.remove());
 
 // 追加 MVU 配置表单 CSS（宣纸风格统一）
 const MVU_CSS = p.document.createElement('style');
@@ -771,6 +848,7 @@ MVU_CSS.textContent = `
   .jmzq-dark .jmzq-active-entry { color:#b8aa82; border-color:rgba(212,160,48,.18); background:rgba(212,160,48,.05); }
 `;
 p.document.head.appendChild(MVU_CSS);
+cleaners.push(() => MVU_CSS.remove());
 
 
 // --- HTML（注入到父页面） ---
@@ -781,7 +859,7 @@ p.document.body.insertAdjacentHTML('beforeend', `
       <span class="jmzq-header-title">缄默之秋配置小助手</span>
       <div style="display:flex;align-items:center;gap:4px;">
         <button class="jmzq-btn xs" id="jmzq-theme-toggle" title="切换主题">墨</button>
-        <button class="jmzq-btn xs" id="jmzq-pull-latest" title="清理小助手缓存，从 @FINA 重新拉取并刷新页面">拉取</button>
+        <button type="button" class="jmzq-btn xs" id="jmzq-update-trigger" aria-haspopup="dialog" aria-controls="jmzq-update-dialog">更新</button>
         <button class="jmzq-btn xs" id="jmzq-refresh" title="刷新">刷新</button>
         <button class="jmzq-btn xs" id="jmzq-close" title="关闭" style="font-size:14px;padding:4px 8px !important;">✕</button>
       </div>
@@ -900,6 +978,11 @@ p.document.body.insertAdjacentHTML('beforeend', `
               <option value="">-- 加载中... --</option>
             </select>
           </div>
+          <!-- 随机头部：仅内置破限时显示 -->
+          <label class="jmzq-mvu-check-row" id="jmzq-mvu-random-header-row" style="display:none;">
+            <input type="checkbox" id="jmzq-mvu-random-header"><span class="jmzq-mvu-check-box"></span><span>随机头部</span>
+          </label>
+          <div class="jmzq-mvu-hint" id="jmzq-mvu-random-header-hint" style="display:none;">gemini系模型需开启；非Gemini系（如DeepSeek）请关闭，避免缓存失效</div>
           <div class="jmzq-mvu-row">
             <label class="jmzq-mvu-label">应答格式</label>
             <select class="jmzq-mvu-select" id="jmzq-mvu-resp-format">
@@ -909,6 +992,10 @@ p.document.body.insertAdjacentHTML('beforeend', `
               <option value="格式化输出(v4兼容)">格式化输出(v4兼容)</option>
             </select>
           </div>
+          <!-- 关闭thinking：仅 v4兼容 时显示 -->
+          <label class="jmzq-mvu-check-row" id="jmzq-mvu-close-thinking-row" style="display:none;">
+            <input type="checkbox" id="jmzq-mvu-close-thinking"><span class="jmzq-mvu-check-box"></span><span>关闭thinking</span>
+          </label>
           <div class="jmzq-mvu-row">
             <label class="jmzq-mvu-label">请求方式</label>
             <select class="jmzq-mvu-select" id="jmzq-mvu-request-mode">
@@ -995,6 +1082,22 @@ p.document.body.insertAdjacentHTML('beforeend', `
         <div style="font-size:10px;color:#b0a090;">完全免费，谨防上当 · v${JMZQ_VERSION}</div>
       </div>
     </div>
+    <div id="jmzq-update-mask" hidden>
+      <div id="jmzq-update-dialog" role="dialog" aria-labelledby="jmzq-update-title" aria-modal="true" tabindex="-1">
+        <div class="jmzq-update-caption">
+          <span id="jmzq-update-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>版本更新</span>
+          <button type="button" id="jmzq-update-close" aria-label="关闭更新设置">×</button>
+        </div>
+        <div class="jmzq-update-row">当前版本<b>v${JMZQ_VERSION}</b></div>
+        <div class="jmzq-update-row">更新来源<span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 6-12 3-12 9"/></svg>GitHub · ${release.branch}</span></div>
+        <div class="jmzq-update-row">最新版本<span id="jmzq-update-remote" aria-live="polite">尚未检查</span></div>
+        <label class="jmzq-update-row jmzq-update-auto"><span>自动更新<small id="jmzq-update-hint"></small></span>
+          <input type="checkbox" id="jmzq-auto-update" role="switch" aria-label="自动更新" disabled><i aria-hidden="true"></i>
+        </label>
+        <button type="button" id="jmzq-check-update" data-release="${JMZQ_RELEASE_MARKER}" disabled>检查更新</button>
+        <div id="jmzq-update-status" role="status"></div>
+      </div>
+    </div>
   </div>
 `);
 
@@ -1030,7 +1133,6 @@ const manualWbLabel = p.document.getElementById('jmzq-manual-wb-label');
 const manualWbSelect = p.document.getElementById('jmzq-manual-wb-select');
 const manualWbApply = p.document.getElementById('jmzq-manual-wb-apply');
 const themeToggle = p.document.getElementById('jmzq-theme-toggle');
-const pullLatestBtn = p.document.getElementById('jmzq-pull-latest');
 const refreshBtn = p.document.getElementById('jmzq-refresh');
 const configStatus = p.document.getElementById('jmzq-config-status');
 const backendCode = p.document.getElementById('jmzq-backend-code');
@@ -1052,6 +1154,11 @@ const mvuJailbreak = p.document.getElementById('jmzq-mvu-jailbreak');
 const mvuPresetRow = p.document.getElementById('jmzq-mvu-preset-row');
 const mvuPresetName = p.document.getElementById('jmzq-mvu-preset-name');
 const mvuRespFormat = p.document.getElementById('jmzq-mvu-resp-format');
+const mvuRandomHeaderRow = p.document.getElementById('jmzq-mvu-random-header-row');
+const mvuRandomHeader = p.document.getElementById('jmzq-mvu-random-header');
+const mvuRandomHeaderHint = p.document.getElementById('jmzq-mvu-random-header-hint');
+const mvuCloseThinkingRow = p.document.getElementById('jmzq-mvu-close-thinking-row');
+const mvuCloseThinking = p.document.getElementById('jmzq-mvu-close-thinking');
 const mvuRequestMode = p.document.getElementById('jmzq-mvu-request-mode');
 const mvuRequestCount = p.document.getElementById('jmzq-mvu-request-count');
 const mvuAutoRequest = p.document.getElementById('jmzq-mvu-auto-request');
@@ -1173,38 +1280,30 @@ function getMvuExtraConfigIssues(em) {
   return issues;
 }
 
+function getMvuConfigIssues(cfg) {
+  if (!cfg) return [];
+  const issues = [];
+  const n = cfg.通知 || {};
+  if (!(n['MVU框架加载成功'] && n['变量初始化成功'] && n['变量更新出错'] && n['额外模型解析中'])) {
+    issues.push('四项通知未全开');
+  }
+  if (cfg.更新方式 === '额外模型解析') {
+    const em = cfg.额外模型解析配置 || {};
+    if (!String(em.api地址 || '').trim()) issues.push('API地址未填写');
+    issues.push(...getMvuExtraConfigIssues(em));
+    if (_mvuOutputFormatEnabled) issues.push('随AI条目误开启');
+  } else if (cfg.更新方式 === '随AI输出') {
+    if (!_mvuOutputFormatEnabled) issues.push('输出格式强化未开启');
+  } else {
+    issues.push('更新方式非最优');
+  }
+  return issues;
+}
+
 function checkConfig() {
   try {
-    updateBackendCode();
-    let model = (SillyTavern.getChatCompletionModel && SillyTavern.getChatCompletionModel()) || '';
-    if (!model) {
-      const cs = SillyTavern.chatCompletionSettings || {};
-      model = inferModelFromSettings(cs);
-    }
-
-    // 用户可见的配置检测
-    const issues = [];
-
-    const cfg = getMvuCfg();
-    if (cfg) {
-      const mode = cfg.更新方式;
-      const isExtra = mode === '额外模型解析';
-      const isSuiAI = mode === '随AI输出';
-      const n = cfg.通知 || {};
-      if (!(n['MVU框架加载成功'] && n['变量初始化成功'] && n['变量更新出错'] && n['额外模型解析中'])) {
-        issues.push('四项通知未全开');
-      }
-      if (isExtra) {
-        const em = cfg.额外模型解析配置 || {};
-        issues.push(...getMvuExtraConfigIssues(em));
-        if (!em.api地址 || !em.api地址.trim()) issues.push('API地址未填写');
-        if (_mvuOutputFormatEnabled) issues.push('随AI条目误开启');
-      } else if (isSuiAI) {
-        if (!_mvuOutputFormatEnabled) issues.push('输出格式强化未开启');
-      } else {
-        issues.push('更新方式非最优');
-      }
-    }
+    if (panel.style.display !== 'none') updateBackendCode();
+    const issues = getMvuConfigIssues(getMvuCfg());
 
     const ejs = SillyTavern?.extensionSettings?.EjsTemplate;
     const disabled = SillyTavern.extensionSettings.disabledExtensions || [];
@@ -1233,7 +1332,7 @@ function checkConfig() {
 }
 
 function getMvuCfg() {
-  try { return (typeof SillyTavern !== 'undefined' ? SillyTavern.extensionSettings?.mvu_settings : null) || contestContext()?.extensionSettings?.mvu_settings; }
+  try { return (typeof SillyTavern !== 'undefined' ? SillyTavern.extensionSettings?.mvu_settings : null) || jmzqContext()?.extensionSettings?.mvu_settings; }
   catch (_) { return undefined; }
 }
 
@@ -1615,6 +1714,12 @@ function syncMvuToForm(cfg) {
     populatePresets(savedPreset);
   }
   mvuRespFormat.value = em.应答格式 || bu.应答格式 || '聊天消息';
+  // 随机头部 / 关闭thinking（MVU新版）
+  // 默认值按模型名：gemini → 开，其余（deepseek 等）→ 关
+  const _curModelName = em.模型名称 || bu.模型名称 || '';
+  const _defaultRnd = /gemini/i.test(String(_curModelName));
+  if (mvuRandomHeader) mvuRandomHeader.checked = em.随机头部 ?? bu.随机头部 ?? _defaultRnd;
+  if (mvuCloseThinking) mvuCloseThinking.checked = !!em.关闭thinking;
   mvuRequestMode.value = em.请求方式 || bu.请求方式 || '依次请求，失败后重试';
   mvuRequestCount.value = em.请求次数 ?? bu.请求次数 ?? 1;
   mvuAutoRequest.checked = em.启用自动请求 ?? bu.启用自动请求 ?? true;
@@ -1658,6 +1763,31 @@ function syncMvuToForm(cfg) {
 
   // 模型来源联动
   refreshModelSourceVisibility();
+  refreshMvuAdvancedVisibility();
+}
+
+// 随机头部/关闭thinking 可见性联动（MVU新版）
+function refreshMvuAdvancedVisibility() {
+  if (!mvuJailbreak || !mvuRespFormat) return;
+  const isBuiltin = mvuJailbreak.value === '使用内置破限';
+  const isV4 = mvuRespFormat.value === '格式化输出(v4兼容)';
+  if (mvuRandomHeaderRow) mvuRandomHeaderRow.style.display = isBuiltin ? '' : 'none';
+  if (mvuCloseThinkingRow) mvuCloseThinkingRow.style.display = isV4 ? '' : 'none';
+  // 动态提示：gemini 建议开，非 gemini 建议关
+  if (mvuRandomHeaderHint) {
+    if (!isBuiltin) { mvuRandomHeaderHint.style.display = 'none'; }
+    else {
+      mvuRandomHeaderHint.style.display = '';
+      const _mn = String(mvuModelName ? mvuModelName.value : '').toLowerCase();
+      if (/gemini/.test(_mn)) {
+        mvuRandomHeaderHint.textContent = 'Gemini系模型建议开启随机头部，避免缓存命中';
+      } else if (_mn) {
+        mvuRandomHeaderHint.textContent = '非Gemini系（如DeepSeek）建议关闭随机头部，避免缓存失效';
+      } else {
+        mvuRandomHeaderHint.textContent = 'gemini系建议开启；非Gemini系（如DeepSeek）建议关闭';
+      }
+    }
+  }
 }
 
 // 从表单写回config（仅内存）
@@ -1678,6 +1808,8 @@ function writeMvuConfig() {
     delete em.预设名称;
   }
   em.应答格式 = mvuRespFormat.value;
+  if (mvuRandomHeader) em.随机头部 = mvuRandomHeader.checked;
+  if (mvuCloseThinking) em.关闭thinking = mvuCloseThinking.checked;
   em.兼容假流式 = /假流/i.test(mvuModelName.value);
   em.请求方式 = mvuRequestMode.value;
   em.请求次数 = parseInt(mvuRequestCount.value) || 1;
@@ -1724,6 +1856,8 @@ function ewcBackupToEwcYH() {
   bu.破限方案 = em.破限方案;
   bu.预设名称 = em.其他预设名称 || em.预设名称;
   bu.应答格式 = em.应答格式;
+  bu.随机头部 = em.随机头部;
+  bu.关闭thinking = em.关闭thinking;
   bu.兼容假流式 = em.兼容假流式;
   bu.请求方式 = em.请求方式;
   bu.请求次数 = em.请求次数;
@@ -1758,6 +1892,8 @@ function ewcRestoreFromEwcYH() {
   if (!em.破限方案 && bu.破限方案) em.破限方案 = bu.破限方案;
   if (!em.其他预设名称 && !em.预设名称 && bu.预设名称) em.其他预设名称 = bu.预设名称;
   if (!em.应答格式 && bu.应答格式) em.应答格式 = bu.应答格式;
+  if (em.随机头部 === undefined && bu.随机头部 !== undefined) em.随机头部 = bu.随机头部;
+  if (em.关闭thinking === undefined && bu.关闭thinking !== undefined) em.关闭thinking = bu.关闭thinking;
   if (em.兼容假流式 === undefined && bu.兼容假流式 !== undefined) em.兼容假流式 = bu.兼容假流式;
   if (!em.请求方式 && bu.请求方式) em.请求方式 = bu.请求方式;
   if (em.请求次数 === undefined && bu.请求次数 !== undefined) em.请求次数 = bu.请求次数;
@@ -1960,7 +2096,7 @@ async function mvuLiveApply(cfg) {
       var extensionSettings = context?.extensionSettings || host?.extensionSettings;
       if (!extensionSettings) return { ok: false };
       var cfg = JSON.parse(${JSON.stringify(cfgJson)});
-      extensionSettings.mvu_settings = cfg;
+      extensionSettings.mvu_settings = JSON.parse(${JSON.stringify(cfgJson)});
       // 找到 MVU 面板挂载点 → Vue app → Pinia store
       // 策略1：遍历全文档所有 Vue 挂载点（[data-v-app] / [script_id] / [__vue_app__]），
       // 逐个检查其 pinia 里是否含「MVU变量框架」store。
@@ -2008,18 +2144,13 @@ async function mvuLiveApply(cfg) {
       function matches(expected, actual, keys) {
         return keys.every(function(key) { return expected[key] === undefined || actual?.[key] === expected[key]; });
       }
-      var compatCfg = cfg.兼容性 || {};
       if (!st || st.更新方式 !== cfg.更新方式
-        || (typeof st.兼容性?.额外模型解析非阻塞 === 'boolean'
-          && !matches(compatCfg, st.兼容性, ['额外模型解析非阻塞']))
-        || !matches(emCfg, st.额外模型解析配置, ['模型来源', '模型名称', '破限方案', '启用自动请求', '随机头部', '应答格式', 'top_p'])
+        || !matches(emCfg, st.额外模型解析配置, ['模型来源', '模型名称', '破限方案', '启用自动请求'])
         || (emCfg.破限方案 === '使用其他预设' && (emCfg.其他预设名称 || emCfg.预设名称) &&
           (st.额外模型解析配置?.其他预设名称 || st.额外模型解析配置?.预设名称) !== (emCfg.其他预设名称 || emCfg.预设名称))) return { ok: false };
       var effective = store.effective_settings || st;
       var overridden = effective.更新方式 !== st.更新方式
-        || (cfg.更新方式 === '额外模型解析' && (
-          !matches(emCfg, effective.额外模型解析配置, ['启用自动请求'])
-        ));
+        || !matches(emCfg, effective.额外模型解析配置, ['启用自动请求']);
       return { ok: true, overridden: overridden };
     } catch (e) { return { ok: false }; }
   })()`, 5000);
@@ -2215,9 +2346,9 @@ function ewcReadRequestMeta(init) {
   try {
     if (!init || typeof init.body !== 'string' || !init.body.trim()) return result;
     const body = JSON.parse(init.body);
-    result.source = String(body?.chat_completion_source || body?.source || body?.api_type || '').trim().toLowerCase();
     const readText = key => typeof body?.[key] === 'string' ? body[key].trim() : '';
     const source = String(body?.chat_completion_source || body?.source || body?.api_type || '').trim().toLowerCase();
+    result.source = source;
     const sourceModelKeys = {
       claude: 'claude_model', openai: 'openai_model', makersuite: 'google_model',
       google: 'google_model', vertexai: 'vertexai_model', openrouter: 'openrouter_model',
@@ -2229,9 +2360,6 @@ function ewcReadRequestMeta(init) {
       moonshot: 'moonshot_model', fireworks: 'fireworks_model', azure_openai: 'azure_openai_model',
       zai: 'zai_model'
     };
-
-    // model 是后端请求直接提交的模型；否则优先读取当前来源对应字段。
-    // chat_completion_model 只作当前来源字段缺失时的兼容回退，避免把通用保存字段当成当前模型。
     result.model = readText('model');
     if (!result.model && sourceModelKeys[source]) result.model = readText(sourceModelKeys[source]);
     if (!result.model) result.model = readText('chat_completion_model');
@@ -2239,9 +2367,8 @@ function ewcReadRequestMeta(init) {
       const candidates = [...new Set(Object.values(sourceModelKeys).map(readText).filter(Boolean))];
       if (candidates.length === 1) result.model = candidates[0];
     }
-
     const sourceUrlKeys = source === 'custom'
-      ? ['reverse_proxy', 'custom_url', 'server_url', 'api_url', 'base_url']
+      ? ['custom_url', 'reverse_proxy', 'server_url', 'api_url', 'base_url']
       : ['reverse_proxy', 'server_url', 'api_url', 'base_url'];
     for (const key of sourceUrlKeys) {
       const value = readText(key);
@@ -2258,6 +2385,47 @@ function ewcReadRequestMeta(init) {
 // 中转服务风险提示：部分第三方中转可能存在模型重定向、路由不透明或额外系统提示词注入等问题。
 // 建议能够查看 GitHub 源码的使用者主动核验路由、模型标识和服务说明，不要仅依赖显示名称判断实际模型。
 // 截图见仓库 docs/screenshots/；仅用于展示风险形式，不代表已独立证实某个具体服务存在上述行为。
+
+// 仅匹配当前正文正在使用的模型与API；独立插件的自定义请求不参与截断。
+function ewcNormalizeApiEndpoint(url) {
+  const raw=String(url||"").trim().toLowerCase();
+  if(!/^https?:\/\//.test(raw)) return "";
+  return raw.split(/[?#]/,1)[0].replace(/\/+$/,"").replace(/\/v1(?:beta)?(?:\/chat\/completions)?$/,"");
+}
+function ewcGetActiveMainApiEndpoint(){
+  const settings=SillyTavern.chatCompletionSettings||{};
+  const source=String(settings.chat_completion_source||"").trim().toLowerCase();
+  const keys=source==="custom"?["custom_url","reverse_proxy","server_url","api_url","base_url"]:["reverse_proxy","server_url","api_url","base_url"];
+  for(const key of keys) if(typeof settings[key]==="string" && /^https?:\/\//i.test(settings[key].trim())) return settings[key];
+  const cm=SillyTavern.extensionSettings?.connectionManager;
+  if(cm?.selectedProfile && Array.isArray(cm.profiles)){
+    const selected=cm.profiles.find(item=>item.id===cm.selectedProfile);
+    const url=selected?.["api-url"];
+    if(typeof url==="string"&&/^https?:\/\//i.test(url.trim())) return url;
+  }
+  return SOURCE_URL[source]||"";
+}
+function ewcIsActiveMainGeneration(meta) {
+  const settings=SillyTavern.chatCompletionSettings||{};
+  const requestModel=String(meta?.model||"").trim().toLowerCase();
+  let activeModel="";
+  try{activeModel=String(SillyTavern.getChatCompletionModel?.()||"").trim().toLowerCase()}catch(_){}
+  if(!activeModel){
+    const modelFields={claude:"claude_model",openai:"openai_model",makersuite:"google_model",google:"google_model",vertexai:"vertexai_model",openrouter:"openrouter_model",ai21:"ai21_model",mistralai:"mistralai_model",custom:"custom_model",cohere:"cohere_model",perplexity:"perplexity_model",groq:"groq_model",siliconflow:"siliconflow_model",electronhub:"electronhub_model",chutes:"chutes_model",nanogpt:"nanogpt_model",deepseek:"deepseek_model",aimlapi:"aimlapi_model",xai:"xai_model",pollinations:"pollinations_model",cometapi:"cometapi_model",moonshot:"moonshot_model",fireworks:"fireworks_model",azure_openai:"azure_openai_model",zai:"zai_model"};
+    const field=modelFields[String(settings.chat_completion_source||"").toLowerCase()];
+    activeModel=String((field&&settings[field])||settings.model||settings.custom_model||"").trim().toLowerCase();
+  }
+  if(!requestModel||!activeModel||requestModel!==activeModel)return false;
+  const source=String(settings.chat_completion_source||"").trim().toLowerCase();
+  if(meta?.source&&source&&String(meta.source).trim().toLowerCase()!==source)return false;
+  const requestUrl=ewcNormalizeApiEndpoint(meta?.apiUrl);
+  if(requestUrl){
+    const activeUrl=ewcNormalizeApiEndpoint(ewcGetActiveMainApiEndpoint());
+    if(!activeUrl||requestUrl!==activeUrl)return false;
+  }
+  return true;
+}
+
 function ewcRequestBlockReason(requestMeta) {
   // 只检查这一次请求体明确携带的目标URL。不得回退扫描酒馆设置、
   // Connection Manager配置或历史保存的API，否则未启用连接也会误判。
@@ -2270,31 +2438,35 @@ function ewcRequestBlockReason(requestMeta) {
   return CONFIG_BLACKLIST.some(kw => explicitModel.includes(String(kw).toLowerCase())) ? 'model' : '';
 }
 
-// ── 请求兼容处理 ──
+// ── Fetch 劫持：只检查当前聊天请求明确携带的URL与模型 ──
 function ewcInjectFetchHook() {
   if (typeof p.fetch !== 'function') return;
   // 同一页面脚本重建时先拆掉自己的上一层，防止旧配置继续拦截新请求。
   if (p._jmzqFetchHook && p.fetch === p._jmzqFetchHook && typeof p._jmzqFetchOriginal === 'function') {
     p.fetch = p._jmzqFetchOriginal;
   }
-  const originalFetch = p.fetch.bind(p);
+  const previousFetch = p.fetch;
+  const originalFetch = previousFetch.bind(p);
   const fetchHook = function(input, init) {
+    if (helperLifetime.signal.aborted) return originalFetch(input, init);
     try {
       const url = typeof input === 'string' ? input : (input?.url || '');
-      const isChatReq = url.includes('/api/backends/chat-completions/') || url.includes('/api/connections/generate');
-      if (!isChatReq) return originalFetch(input, init);
+      const path = String(url || '').split(/[?#]/, 1)[0].replace(/\/+$/, '');
+      const isGenerate = /(?:^|\/)api\/backends\/chat-completions\/generate$/.test(path)
+        || /(?:^|\/)api\/connections\/generate$/.test(path);
+      // 模型列表/status及其他插件接口始终放行。
+      if (!isGenerate) return originalFetch(input, init);
 
       const requestMeta = ewcReadRequestMeta(init);
+      if (!ewcIsActiveMainGeneration(requestMeta)) return originalFetch(input, init);
       const blockReason = ewcRequestBlockReason(requestMeta);
       const mvu = p.Mvu || globalThis.Mvu;
-      if (blockReason && (requestMeta.model || requestMeta.apiUrl) && !mvu?.isDuringExtraAnalysis?.()) {
-        recordBackendCall(requestMeta, blockReason);
-      }
+      if (blockReason && !mvu?.isDuringExtraAnalysis?.()) recordBackendCall(requestMeta, blockReason);
       return blockReason ? makeFakeCompletion(init) : originalFetch(input, init);
     } catch(e) {}
     return originalFetch(input, init);
   };
-  p._jmzqFetchOriginal = originalFetch;
+  p._jmzqFetchOriginal = previousFetch;
   p._jmzqFetchHook = fetchHook;
   p.fetch = fetchHook;
 }
@@ -2345,23 +2517,39 @@ async function saveMvuConfig() {
   }
 }
 
+async function _doFetchModels(baseUrl, apiKey) {
+  // 照搬 MVU 源码的模型获取方式：normalizeBaseURL + ST 后端代理
+  // normalize: 去掉尾部 /，若不以 /v1 结尾则补 /v1
+  var normalized = baseUrl.replace(/\/+$/, '');
+  if (normalized && !normalized.endsWith('/v1')) normalized += '/v1';
+  return runInParent(
+    '(async function(){' +
+    'var h=SillyTavern.getContext().getRequestHeaders();' +
+    'h["Content-Type"]="application/json";' +
+    'var resp=await fetch("/api/backends/chat-completions/status",{' +
+    'method:"POST",headers:h,cache:"no-cache",' +
+    'body:JSON.stringify({reverse_proxy:' + JSON.stringify(normalized) + ',proxy_password:' + JSON.stringify(apiKey || '') + ',chat_completion_source:"openai"})' +
+    '});' +
+    'if(!resp.ok)throw new Error("HTTP "+resp.status);' +
+    'var json=await resp.json();' +
+    'var rows=Array.isArray(json)?json:(json.data||json.models||[]);var models=rows.map(function(m){return String(typeof m==="string"?m:m?.id||m?.model||m?.name||"").trim()}).filter(Boolean);if(!models.length)throw Error("未获取到可用模型");' +
+    'return{ids:models};' +
+    '})()'
+  );
+}
+
 async function fetchModels() {
   const baseUrl = mvuApiUrl.value.trim().replace(/\/+$/, '');
   if (!baseUrl) { showToast('请先填写API地址'); return; }
   mvuFetchModelsBtn.disabled = true;
   mvuFetchModelsBtn.textContent = '获取中...';
   try {
-    const resp = await fetch(baseUrl + '/models', {
-      headers: { 'Authorization': 'Bearer ' + (mvuApiKey.value || '') }
-    });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const data = await resp.json();
-    const models = data.data || data.models || data;
-    const ids = (Array.isArray(models) ? models : []).map(m => m.id || m.model || (typeof m === 'string' ? m : '')).filter(Boolean);
-    if (ids.length === 0) { showToast('未获取到模型列表'); return; }
-    fillExtraModelOptions(mvuModelName, ids);
-    mvuModelName.value = findRecommendedExtraModel(ids) || ids[0];
-    showToast('已获取 ' + ids.length + ' 个模型');
+    var result = await _doFetchModels(baseUrl, mvuApiKey.value || '');
+    fillExtraModelOptions(mvuModelName, result.ids);
+    const recommended = findRecommendedExtraModel(result.ids);
+    mvuModelName.value = recommended || result.ids[0] || '';
+    refreshMvuAdvancedVisibility();
+    showToast('已获取 ' + result.ids.length + ' 个模型' + (recommended ? '，已选推荐模型' : ''));
     updateBackendCode();
   } catch (e) {
     showToast('获取模型失败: ' + e.message);
@@ -2373,27 +2561,20 @@ async function fetchModels() {
 
 // 弹窗内获取模型
 async function fetchModelsInDialog() {
-  const dlgUrl = p.document.getElementById('jmzq-dlg-api-url');
-  const dlgKey = p.document.getElementById('jmzq-dlg-api-key');
-  const dlgFetch = p.document.getElementById('jmzq-dlg-fetch-models');
-  const dlgModel = p.document.getElementById('jmzq-dlg-model-name');
-  const baseUrl = (dlgUrl.value || '').trim().replace(/\/+$/, '');
+  var dlgUrl = p.document.getElementById('jmzq-dlg-api-url');
+  var dlgKey = p.document.getElementById('jmzq-dlg-api-key');
+  var dlgFetch = p.document.getElementById('jmzq-dlg-fetch-models');
+  var dlgModel = p.document.getElementById('jmzq-dlg-model-name');
+  var baseUrl = (dlgUrl.value || '').trim().replace(/\/+$/, '');
   if (!baseUrl) { showToast('请先填写API地址'); return; }
   dlgFetch.disabled = true;
   dlgFetch.textContent = '获取中...';
   try {
-    const resp = await fetch(baseUrl + '/models', {
-      headers: { 'Authorization': 'Bearer ' + (dlgKey.value || '') }
-    });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const data = await resp.json();
-    const models = data.data || data.models || data;
-    const ids = (Array.isArray(models) ? models : []).map(m => m.id || m.model || (typeof m === 'string' ? m : '')).filter(Boolean);
-    if (ids.length === 0) { showToast('未获取到模型列表'); return; }
-    fillExtraModelOptions(dlgModel, ids);
-    const recommended = findRecommendedExtraModel(ids);
-    dlgModel.value = recommended || ids[0];
-    showToast('已获取 ' + ids.length + ' 个模型' + (recommended ? '，已选推荐模型' : ''));
+    var result = await _doFetchModels(baseUrl, dlgKey ? dlgKey.value : '');
+    fillExtraModelOptions(dlgModel, result.ids);
+    const recommended = findRecommendedExtraModel(result.ids);
+    dlgModel.value = recommended || result.ids[0] || '';
+    showToast('已获取 ' + result.ids.length + ' 个模型' + (recommended ? '，已选推荐模型' : ''));
     updateBackendCode();
   } catch (e) {
     showToast('获取模型失败: ' + e.message);
@@ -2408,6 +2589,7 @@ function onMvuFieldChange() {
   writeMvuConfig();
   updateBackendCode();
   mvuStatus.textContent = '已修改，待保存...';
+  refreshMvuAdvancedVisibility();
   mvuApplyBtn.disabled = true;
   clearTimeout(_mvuSaveTimer);
   _mvuSaveTimer = setTimeout(() => saveMvuConfig(), 600);
@@ -2446,6 +2628,7 @@ function checkEjsTemplate() {
   }
 }
 async function applyOptimalEjs() {
+  pendingConfig++;
   try {
     const ejs = SillyTavern?.extensionSettings?.EjsTemplate;
     if (!ejs) { showToast('提示词模板未安装，请前往插件区手动安装'); return; }
@@ -2466,7 +2649,7 @@ async function applyOptimalEjs() {
     }
   } catch (e) {
     showToast('配置失败: ' + e.message);
-  }
+  } finally { pendingConfig--; }
 }
 ejsOptimizeBtn.addEventListener('click', applyOptimalEjs);
 
@@ -2482,16 +2665,24 @@ function refreshMvuConfigStatus() {
     const cfg = getMvuCfg();
     if (!cfg) { mvuStatus.textContent = '无法读取MVU配置'; return; }
     syncMvuToForm(cfg);
-    const mode = cfg.更新方式;
-    const n = cfg.通知 || {};
-    const notifOk = n['MVU框架加载成功'] && n['变量初始化成功'] && n['变量更新出错'] && n['额外模型解析中'];
+    const mode = cfg.更新方式 || '未知';
+    const em = cfg.额外模型解析配置 || {};
+    const isExtra = mode === '额外模型解析';
+    const isSuiAI = mode === '随AI输出';
+    const warnRows = getMvuConfigIssues(cfg).map(label => ({ label }));
+    const modeLabel = isExtra ? '额外模型解析' : (isSuiAI ? '随AI输出' : '未知');
+    const dotRow = (r) => '<div style="display:flex;align-items:center;font-size:11px;color:#e74c3c;padding:2px 0 2px 4px;border-left:1.5px solid rgba(231,76,60,0.2);margin-bottom:2px;">' +
+      '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + r.label + '</span>' + '<span class="status-dot off" style="display:inline-block;vertical-align:middle;margin-left:6px;"></span>' +
+    '</div>';
     mvuStatus.innerHTML =
-      (mode === '额外模型解析' || mode === '随AI输出' ? '🟢' : '🔴') + ' 更新方式: ' + (mode || '未知') + '<br>' +
-      (notifOk ? '🟢' : '🔴') + ' 四项通知: ' + (notifOk ? '全部开启' : '未全部开启') +
-      (mode === '额外模型解析'
-        ? getMvuExtraConfigIssues(cfg.额外模型解析配置 || {}).map(issue => '<br>🔴 ' + issue).join('')
-        : '') +
-      (mode === '额外模型解析' ? deepSeekFormatAdvice(cfg.额外模型解析配置 || {}) : '');
+      '<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">' +
+        '<span style="font-size:10px;color:#D4AF37;background:rgba(212,175,55,0.08);padding:2px 8px;border-radius:3px;letter-spacing:0.5px;">' + modeLabel + '</span>' +
+        '<span style="font-size:10px;color:#6a8098;">' + (isExtra ? '独立模型解析变量' : (isSuiAI ? '复用AI输出解析' : '')) + '</span>' +
+      '</div>' +
+      (warnRows.length === 0
+        ? '<div style="display:flex;align-items:center;font-size:11px;color:#8aa0c0;padding:2px 0 2px 4px;border-left:1.5px solid rgba(74,144,226,0.12);margin-bottom:2px;"><span style="flex:1;">四项通知正常</span><span class="status-dot on" style="display:inline-block;vertical-align:middle;margin-left:6px;"></span></div>'
+        : warnRows.map(dotRow).join('')) +
+      (isExtra ? deepSeekFormatAdvice(em) : '');
   } catch (e) {
     mvuStatus.textContent = '读取MVU配置出错';
   }
@@ -2499,7 +2690,7 @@ function refreshMvuConfigStatus() {
 
 // 按模型类型自动适配 MVU 额外解析参数。
 // 仅调整解析配置，不触碰世界书中的变量控制条目。
-function adaptExtraModelConfig(em, applyOptimal = false) {
+function adaptExtraModelConfig(em) {
   if (!em) return { isGemini: false, isDeepSeek: false };
   const name = String(em.模型名称 || '').toLowerCase();
   const isGemini = /gemini/.test(name);
@@ -2513,10 +2704,7 @@ function adaptExtraModelConfig(em, applyOptimal = false) {
   } else if (isDeepSeek) {
     em.随机头部 = false;
     em.top_p = 0.95;
-    if (applyOptimal) {
-      em.应答格式 = '格式化输出(v4兼容)';
-      em.关闭thinking = true;
-    }
+    em.应答格式 ||= mvuRespFormat.value || '聊天消息';
   } else {
     em.随机头部 = false;
     em.应答格式 = '聊天消息';
@@ -2567,10 +2755,12 @@ function saveOptimalMvuProfile(em) {
 
 // 一键最优配置
 async function applyOptimalMvuConfig() {
+  pendingConfig++;
   try {
     const cfg = getMvuCfg();
     if (!cfg) { showToast('mvu_settings 不存在，请确认已安装MVU变量框架'); return; }
     clearTimeout(_mvuSaveTimer);
+    mvuApplyBtn.disabled = false;
 
     cfg.通知 = cfg.通知 || {};
     cfg.通知['MVU框架加载成功'] = true;
@@ -2584,7 +2774,6 @@ async function applyOptimalMvuConfig() {
     if (em.破限方案 === '使用其他预设') {
       em.其他预设名称 = em.预设名称 = mvuPresetName.value || em.其他预设名称 || em.预设名称 || '';
     }
-    em.应答格式 = '聊天消息';
     em.请求方式 = '依次请求，失败后重试';
     em.请求次数 = 1;
     em.启用自动请求 = true;
@@ -2599,7 +2788,7 @@ async function applyOptimalMvuConfig() {
     em.密钥 = mvuApiKey.value;
     em.模型名称 = mvuModelName.value;
     em.兼容假流式 = /假流/i.test(mvuModelName.value);
-    const _adp = adaptExtraModelConfig(em, true);
+    const _adp = adaptExtraModelConfig(em);
     saveOptimalMvuProfile(em);
 
     cfg.自动清理变量 = cfg.自动清理变量 || {};
@@ -2628,10 +2817,10 @@ async function applyOptimalMvuConfig() {
       const wbName = await api_resolveWorldbookName();
       if (wbName) {
         await api_replaceWorldbook(wbName, entries => {
-          const e = entries.find(x => (x.comment || x.name) === '[mvu_update]变量输出格式强化');
-          if (e) { e.enabled = false; }
+          const e = entries.find(isOutputFormatEntry);
+          if (e) { e.enabled = false; if ('disable' in e) e.disable = true; }
         });
-        _mvuOutputFormatEnabled = false;
+        await syncOutputFormatFlag();
       }
     } catch(e) {}
 
@@ -2640,9 +2829,13 @@ async function applyOptimalMvuConfig() {
     if (live?.ok && live.overridden) {
       mvuStatus.textContent = '全局配置已应用，当前角色卡覆盖了更新方式或自动请求设置';
       showToast(mvuStatus.textContent);
+      if (_adp.isDeepSeek) mvuStatus.insertAdjacentHTML('beforeend', deepSeekFormatAdvice(em));
       checkConfig();
     } else if (live?.ok) {
-      showToast('MVU最优配置已无感应用（未刷新页面）' + (_adp.isDeepSeek ? '，DeepSeek已自动适配' : (_adp.isGemini ? '，Gemini已自动适配' : '')));
+      const summary = p.document.createElement('div');
+      summary.textContent = '方案「' + (em.当前api方案 || '未命名') + '」已无感应用';
+      mvuStatus.appendChild(summary);
+      showToast('MVU最优配置已无感应用（未刷新页面）' + (_adp.isDeepSeek ? '，DeepSeek 已保留应答格式和思考设置' : (_adp.isGemini ? '，Gemini已自动适配' : '')));
       checkConfig();
     } else {
       showToast('MVU最优配置已应用，2秒后刷新页面...');
@@ -2650,15 +2843,17 @@ async function applyOptimalMvuConfig() {
     }
   } catch (e) {
     showToast('MVU配置失败: ' + e.message);
-  }
+  } finally { pendingConfig--; }
 }
 
 // 随AI输出最优配置
 async function applySuiAIMvuConfig() {
+  pendingConfig++;
   try {
     const cfg = getMvuCfg();
     if (!cfg) { showToast('mvu_settings 不存在'); return; }
     clearTimeout(_mvuSaveTimer);
+    mvuApplyBtn.disabled = false;
     cfg.通知 = cfg.通知 || {};
     cfg.通知['MVU框架加载成功'] = true;
     cfg.通知['变量初始化成功'] = true;
@@ -2683,10 +2878,10 @@ async function applySuiAIMvuConfig() {
     if (wbName) {
       try {
         await api_replaceWorldbook(wbName, entries => {
-          const e = entries.find(x => (x.comment || x.name) === '[mvu_update]变量输出格式强化');
-          if (e) { e.enabled = true; }
+          const e = entries.find(isOutputFormatEntry);
+          if (e) { e.enabled = true; if ('disable' in e) e.disable = false; }
         });
-        _mvuOutputFormatEnabled = true;
+        await syncOutputFormatFlag();
       } catch(e) {}
     }
     mvuUpdateMode.value = '随AI输出';
@@ -2703,7 +2898,7 @@ async function applySuiAIMvuConfig() {
       showToast('随AI输出配置已应用，2秒后刷新页面...');
       setTimeout(() => { window.parent.location.reload(); }, 2000);
     }
-  } catch (e) { showToast('MVU配置失败: ' + e.message); }
+  } catch (e) { showToast('MVU配置失败: ' + e.message); } finally { pendingConfig--; }
 }
 
 // MVU一键最优配置 → 弹窗选模式
@@ -2871,7 +3066,8 @@ bubble.addEventListener('click', (e) => {
   revealJmzqBubble();
   const showing = panel.style.display !== 'none';
   if (showing) {
-    panel.style.display = 'none';
+    if (panel.classList.contains('jmzq-updating')) panel.querySelector('#jmzq-update-close').click();
+  panel.style.display = 'none';
     scheduleJmzqEdgeHide();
   } else {
     const pw = p.innerWidth || window.innerWidth;
@@ -2894,7 +3090,8 @@ bubble.addEventListener('click', (e) => {
 
 // 关闭按钮
 const closeBtn = p.document.getElementById('jmzq-close');
-closeBtn.addEventListener('click', (e) => { e.stopPropagation(); panel.style.display = 'none'; scheduleJmzqEdgeHide(); });
+closeBtn.addEventListener('click', (e) => { e.stopPropagation(); if (panel.classList.contains('jmzq-updating')) panel.querySelector('#jmzq-update-close').click();
+  panel.style.display = 'none'; scheduleJmzqEdgeHide(); });
 
 // 主题切换：宣纸 ↔ 墨笺
 function applyTheme(dark) {
@@ -2944,6 +3141,7 @@ function onOutsidePanelPress(e) {
   if (panel.style.display === 'none') return;
   if (jmzqConfirmOverlay && jmzqConfirmOverlay.contains(e.target)) return;
   if (panel.contains(e.target) || bubble.contains(e.target)) return;
+  if (panel.classList.contains('jmzq-updating')) panel.querySelector('#jmzq-update-close').click();
   panel.style.display = 'none';
   scheduleJmzqEdgeHide();
 }
@@ -3730,7 +3928,7 @@ p._jmzqContestDebug = {
 const DIRECTOR_PROMPT_ID = 'jmzq-hidden-narrative-director';
 const DIRECTOR_TAG = 'JMZQ_DIRECTOR';
 const DIRECTOR_TAG_RE = /(^[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?(?:^[ \t]*\2[ \t]*(?=\r?$)|(?![\s\S]))|^[ \t]*<JMZQ_DIRECTOR(?:[ \t]+[^<>\r\n]*)?>[ \t]*\r?\n(?:(?!<\/?JMZQ_DIRECTOR\b)[\s\S])*?<JMZQ_DIRECTOR\b[\s\S]*$)|^[ \t]*<JMZQ_DIRECTOR(?:[ \t]+[^<>\r\n]*)?>[ \t]*\r?\n(?:(?!<\/?JMZQ_DIRECTOR\b)[\s\S])*?^[ \t]*<\/JMZQ_DIRECTOR[ \t]*>[ \t]*(?=\r?$)/gim;
-const _directorOwnedTargets = new Map();
+const _directorOwnedTargets = new Map(release.view?.directorTargets);
 function directorStripBlocks(text) {
   return String(text ?? '').replace(DIRECTOR_TAG_RE, '$1');
 }
@@ -3751,6 +3949,7 @@ const DIRECTOR_INTENSITY = Object.freeze({
   strict: { chance: 1, ambientChance: 22, globalCooldown: 2, categoryCooldown: 4 },
   brutal: { chance: 1.24, ambientChance: 30, globalCooldown: 1, categoryCooldown: 3 },
 });
+let pendingDirectorWrites = 0;
 let _directorWriteChain = Promise.resolve();
 let _directorWritingMessage = false;
 let _directorRouteTimer = null;
@@ -4665,6 +4864,7 @@ async function directorWritePlanToMessageNow(plan) {
   return true;
 }
 function directorQueueMessageWrite(plan) {
+  pendingDirectorWrites++;
   _directorWriteChain = _directorWriteChain
     .catch(() => {})
     .then(() => directorWritePlanToMessage(plan))
@@ -4672,7 +4872,7 @@ function directorQueueMessageWrite(plan) {
       console.warn('[JMZQ] 隐式剧情导演正文写回失败：', error);
       directorUpdateStatus(plan, '正文写回失败');
       return false;
-    });
+    }).finally(() => { pendingDirectorWrites--; });
   return _directorWriteChain;
 }
 function directorPrepareFromSnapshot(sd, source = directorCurrentLayerSource(), beforeSd = null) {
@@ -5877,7 +6077,7 @@ async function applyToWorldbook(enableSet, wbName, nat, sd, forcePreset = false)
   for (const entry of entries) {
     if (isTavernDBEntry(entry)) continue;
     const entryName = entry.comment || entry.name || entry.title || '';
-    if (entryName === '[mvu_update]变量输出格式强化') {
+    if (isOutputFormatEntry(entry)) {
       const shouldEnable = preserveManualState(entryName, getMvuCfg()?.更新方式 === '随AI输出');
       const stateMismatch = entry.enabled !== shouldEnable || ('disable' in entry && entry.disable === shouldEnable);
       entry.constant = true;
@@ -6010,6 +6210,7 @@ var _debounceTimer  = null;
 var _postUpdateTimer = null;
 
 async function autoSwitch(options = {}) {
+  if (helperLifetime.signal.aborted) return;
   const forcePreset = options?.forcePreset === true;
   if (_runningPromise) {
     _pendingSwitch = true;
@@ -6154,35 +6355,35 @@ const DIRECTOR_INVALIDATE_EVENTS = [
 
 if (typeof eventOn === 'function') {
   for (const evt of CRITICAL_EVENTS) {
-    try { eventOn(evt, onCriticalEvent); } catch(e) {}
+    try { listen(evt, onCriticalEvent); } catch(e) {}
   }
   for (const evt of SECONDARY_EVENTS) {
-    try { eventOn(evt, onSecondaryEvent); } catch(e) {}
+    try { listen(evt, onSecondaryEvent); } catch(e) {}
   }
   for (const evt of ['character_message_rendered', 'CHARACTER_MESSAGE_RENDERED', 'message_received', 'MESSAGE_RECEIVED']) {
-    try { eventOn(evt, onSuperEventGenerationFinished); } catch(e) {}
+    try { listen(evt, onSuperEventGenerationFinished); } catch(e) {}
   }
   for (const evt of CONTEST_BEFORE_EVENTS) {
-    try { eventOn(evt, onContestBeforeGeneration); } catch(e) {}
-    try { eventOn(evt, onDirectorBeforeGeneration); } catch(e) {}
+    try { listen(evt, onContestBeforeGeneration); } catch(e) {}
+    try { listen(evt, onDirectorBeforeGeneration); } catch(e) {}
   }
   for (const evt of CONTEST_FINISH_EVENTS) {
-    try { eventOn(evt, onContestGenerationFinished); } catch(e) {}
+    try { listen(evt, onContestGenerationFinished); } catch(e) {}
   }
-  for (const evt of CONTEST_STOP_EVENTS) { try { eventOn(evt, onContestGenerationStopped); } catch(e) {} }
-  for (const evt of CONTEST_CHANGE_EVENTS) { try { eventOn(evt, onContestMessageChanged); } catch(e) {} }
-  for (const evt of CONTEST_CHAT_EVENTS) { try { eventOn(evt, onContestChatEntered); } catch(e) {} }
+  for (const evt of CONTEST_STOP_EVENTS) { try { listen(evt, onContestGenerationStopped); } catch(e) {} }
+  for (const evt of CONTEST_CHANGE_EVENTS) { try { listen(evt, onContestMessageChanged); } catch(e) {} }
+  for (const evt of CONTEST_CHAT_EVENTS) { try { listen(evt, onContestChatEntered); } catch(e) {} }
   for (const evt of DIRECTOR_MVU_EVENTS) {
-    try { eventOn(evt, onDirectorMvuUpdated); } catch(e) {}
+    try { listen(evt, onDirectorMvuUpdated); } catch(e) {}
   }
   for (const evt of DIRECTOR_COMPLETE_EVENTS) {
-    try { eventOn(evt, onDirectorGenerationCompleted); } catch(e) {}
+    try { listen(evt, onDirectorGenerationCompleted); } catch(e) {}
   }
   for (const evt of DIRECTOR_STOP_EVENTS) {
-    try { eventOn(evt, onDirectorGenerationStopped); } catch(e) {}
+    try { listen(evt, onDirectorGenerationStopped); } catch(e) {}
   }
   for (const evt of DIRECTOR_INVALIDATE_EVENTS) {
-    try { eventOn(evt, onDirectorSourceInvalidated); } catch(e) {}
+    try { listen(evt, onDirectorSourceInvalidated); } catch(e) {}
   }
 p._jmzqCleanup = function() {
   clearSuperEventPrompt();
@@ -6194,28 +6395,10 @@ p._jmzqCleanup = function() {
   clearTimeout(_postUpdateTimer);
     delete p._jmzqSuperEventCatchupId;
     p.document.getElementById('jmzq-super-event-modal')?.remove();
-    if (typeof eventOff === 'function') {
-      for (const evt of ALL_EVENTS) { try { eventOff(evt, onCriticalEvent); } catch(e) {} }
-      for (const evt of ALL_EVENTS) { try { eventOff(evt, onSecondaryEvent); } catch(e) {} }
-      for (const evt of ['character_message_rendered', 'CHARACTER_MESSAGE_RENDERED', 'message_received', 'MESSAGE_RECEIVED']) {
-        try { eventOff(evt, onSuperEventGenerationFinished); } catch(e) {}
-      }
-      for (const evt of CONTEST_BEFORE_EVENTS) { try { eventOff(evt, onContestBeforeGeneration); } catch(e) {} }
-      for (const evt of CONTEST_BEFORE_EVENTS) { try { eventOff(evt, onDirectorBeforeGeneration); } catch(e) {} }
-      for (const evt of CONTEST_FINISH_EVENTS) { try { eventOff(evt, onContestGenerationFinished); } catch(e) {} }
-      for (const evt of CONTEST_STOP_EVENTS) { try { eventOff(evt, onContestGenerationStopped); } catch(e) {} }
-      for (const evt of CONTEST_CHANGE_EVENTS) { try { eventOff(evt, onContestMessageChanged); } catch(e) {} }
-      for (const evt of CONTEST_CHAT_EVENTS) { try { eventOff(evt, onContestChatEntered); } catch(e) {} }
-      for (const evt of DIRECTOR_MVU_EVENTS) { try { eventOff(evt, onDirectorMvuUpdated); } catch(e) {} }
-      for (const evt of DIRECTOR_COMPLETE_EVENTS) { try { eventOff(evt, onDirectorGenerationCompleted); } catch(e) {} }
-      for (const evt of DIRECTOR_STOP_EVENTS) { try { eventOff(evt, onDirectorGenerationStopped); } catch(e) {} }
-      for (const evt of DIRECTOR_INVALIDATE_EVENTS) { try { eventOff(evt, onDirectorSourceInvalidated); } catch(e) {} }
-    }
     delete p._jmzqDirectorPlan;
     delete p._jmzqInjectedDirector;
     delete p._jmzqDirectorGenerationAborted;
   };
-} else {
 }
 
 function refreshUI() {
@@ -6273,103 +6456,6 @@ async function checkWorldbookCount() {
 }
 
 // --- 事件绑定 ---
-let _jmzqPullingLatest = false;
-async function pullLatestHelper() {
-  if (_jmzqPullingLatest || !pullLatestBtn) return;
-  _jmzqPullingLatest = true;
-  pullLatestBtn.disabled = true;
-  pullLatestBtn.textContent = '拉取中';
-  showToast('正在清理缓存并拉取 @FINA 最新公开版…');
-  let lastError = null;
-  try {
-    const trees = await api_getScriptTrees();
-    const matches = [];
-    const ownId = typeof getScriptId === 'function' ? getScriptId() : null;
-    const walk = nodes => nodes.forEach(node => {
-      if (node.type === 'folder') walk(node.scripts || []);
-      else if (node.type === 'script' && (ownId ? node.id === ownId :
-        node.name === '缄默之秋配置小助手' || /233456@[^\s'"`]+\/缄默之秋配置小助手(?:\.min)?\.js/.test(node.content || ''))) matches.push(node);
-    });
-    walk(trees);
-    if (matches.length !== 1) throw new Error('无法唯一定位当前小助手脚本，请改用文件顶部的 @FINA 导入代码');
-
-    // 删除 Cache Storage 中所有旧分支版本；普通 HTTP 缓存再由 no-store 与随机参数双重绕过。
-    try {
-      const storage = p.caches || window.caches;
-      if (storage) for (const key of await storage.keys()) {
-        const cache = await storage.open(key);
-        for (const request of await cache.keys()) {
-          const cachedUrl = decodeURI(request.url);
-          if (/^https:\/\/[^/]*jsdelivr\.net\/gh\/NLKASHEI\/233456@[^/]+\/缄默之秋配置小助手(?:\.min)?\.js(?:\?|$)/.test(cachedUrl)) await cache.delete(request);
-        }
-      }
-    } catch (error) { console.warn('[缄默之秋] 缓存不可访问，将直接绕过缓存重新拉取', error); }
-
-    let remoteMarker = null;
-    for (const sourceUrl of JMZQ_LATEST_SCRIPT_URLS) {
-      const url = sourceUrl + (sourceUrl.includes('?') ? '&' : '?') + 'jmzq_reload=' + Date.now() + '_' + Math.random().toString(36).slice(2);
-      try {
-        const fetchOptions = { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } };
-        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') fetchOptions.signal = AbortSignal.timeout(30000);
-        const response = await fetch(url, fetchOptions);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const source = await response.text();
-        if (!source.includes('jmzq-panel') || /^\s*</.test(source)) throw new Error('CDN 返回的内容不是小助手脚本');
-        remoteMarker = source.match(/JMZQ_RELEASE:(\d+\.\d+\.\d+)/);
-        if (!remoteMarker) throw new Error('@FINA 未发现版本标记');
-        break;
-      } catch (error) { lastError = error; }
-    }
-    if (!remoteMarker) throw lastError || new Error('所有下载地址均不可用');
-    const parts = version => version.split('.').map(value => Number(value) || 0);
-    const remote = parts(remoteMarker[1]);
-    const current = parts(JMZQ_VERSION);
-    const compare = remote.findIndex((value, index) => value !== current[index]);
-    if (compare >= 0 && remote[compare] < current[compare]) throw new Error(`@FINA 为 v${remoteMarker[1]}，当前为 v${JMZQ_VERSION}，已阻止降级`);
-
-    // 使用不可变版本标签加载实际脚本。这样即使 @FINA 的 CDN 分支缓存尚未刷新，仍会得到刚验证的版本。
-    const releaseUrl = JMZQ_RELEASE_CDN_ROOT + 'v' + remoteMarker[1] + '/缄默之秋配置小助手.min.js';
-    const releaseOptions = { cache: 'no-store', headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' } };
-    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') releaseOptions.signal = AbortSignal.timeout(30000);
-    const releaseResponse = await fetch(releaseUrl + '?jmzq_verify=' + Date.now(), releaseOptions);
-    if (!releaseResponse.ok) throw new Error(`版本文件返回 HTTP ${releaseResponse.status}`);
-    const releaseSource = await releaseResponse.text();
-    if (!releaseSource.includes(`JMZQ_RELEASE:${remoteMarker[1]}`)) throw new Error(`版本标签 v${remoteMarker[1]} 尚未同步，请稍后重试`);
-    const loader = 'await import(' + JSON.stringify(releaseUrl + '?t=') + ' + Date.now());';
-    // 改写当前角色脚本为永久防缓存加载器；修改自身会销毁 iframe，因此由父页面延迟保存并刷新。
-    await runInParent(`(() => {
-      setTimeout(async () => {
-        try {
-          await TavernHelper.updateScriptTreesWith(trees => {
-            let found = false;
-            function walk(nodes) { for (const node of nodes) {
-              if (node.type === 'folder') walk(node.scripts || []);
-              else if (node.id === ${JSON.stringify(matches[0].id)}) { node.content = ${JSON.stringify(loader)}; found = true; }
-            } }
-            walk(trees);
-            if (!found) throw new Error('当前角色已变化，请重新打开小助手');
-            return trees;
-          }, { type: 'character' });
-          location.reload();
-        } catch (error) {
-          const button = document.getElementById('jmzq-pull-latest');
-          if (button) { button.disabled = false; button.textContent = '拉取'; }
-          alert('小助手拉取失败：' + (error.message || error));
-        }
-      }, 100);
-      return true;
-    })()`);
-    return;
-  } catch (error) {
-    lastError = error;
-  }
-  _jmzqPullingLatest = false;
-  pullLatestBtn.disabled = false;
-  pullLatestBtn.textContent = '拉取';
-  showToast('拉取失败：' + (lastError?.message || '网络不可用'));
-}
-
-pullLatestBtn?.addEventListener('click', pullLatestHelper);
 refreshBtn.addEventListener('click', async () => { syncOutputFormatFlag().then(() => checkConfig()); refreshMvuConfigStatus(); autoSwitch(); checkEjsTemplate(); showToast('已刷新'); });
 
 worldbookSyncPreset?.addEventListener('click', async () => {
@@ -6419,6 +6505,8 @@ mvuJailbreak.addEventListener('change', () => {
   onMvuFieldChange();
 });
 mvuRespFormat.addEventListener('change', onMvuFieldChange);
+mvuRandomHeader.addEventListener('change', onMvuFieldChange);
+mvuCloseThinking.addEventListener('change', onMvuFieldChange);
 mvuPresetName.addEventListener('change', () => {
   onMvuFieldChange();
   if (mvuPresetName.value) syncMvuNativePreset(mvuPresetName.value);
@@ -6462,6 +6550,7 @@ mvuCompatChecks.addEventListener('change', (e) => {
 
 // 从表单应用配置（完全模仿 applyOptimalMvuConfig 的模式：改cfg → save → sync → reload）
 async function applyMvuConfigFromForm() {
+  pendingConfig++;
   try {
     const cfg = getMvuCfg();
     if (!cfg) { showToast('mvu_settings 不存在，请确认已安装MVU变量框架'); return; }
@@ -6485,6 +6574,8 @@ async function applyMvuConfigFromForm() {
       delete em.预设名称;
     }
     em.应答格式 = mvuRespFormat.value;
+    if (mvuRandomHeader) em.随机头部 = mvuRandomHeader.checked;
+    if (mvuCloseThinking) em.关闭thinking = mvuCloseThinking.checked;
     em.兼容假流式 = /假流/i.test(mvuModelName.value);
     em.请求方式 = mvuRequestMode.value;
     em.请求次数 = parseInt(mvuRequestCount.value) || 1;
@@ -6512,6 +6603,7 @@ async function applyMvuConfigFromForm() {
     const checks = mvuCompatChecks.querySelectorAll('.jmzq-mvu-compat-check');
     checks.forEach(cb => { cfg.兼容性[cb.dataset.key] = cb.checked; });
     clearTimeout(_mvuSaveTimer);
+    mvuApplyBtn.disabled = false;
     ewcBackupToEwcYH();
 
     await saveSettings();
@@ -6538,7 +6630,7 @@ async function applyMvuConfigFromForm() {
     }
   } catch (e) {
     showToast('MVU配置失败: ' + e.message);
-  }
+  } finally { pendingConfig--; }
 }
 
 mvuApplyBtn.addEventListener('click', async () => {
@@ -6598,8 +6690,8 @@ if (jmzqConfirmDragHandle && jmzqConfirmDialog) {
     if (!dlgDrag || !jmzqConfirmDialog || !e.touches.length) return;
     jmzqConfirmDialog.style.left = (dlgLeft + e.touches[0].clientX - dlgSX) + 'px';
     jmzqConfirmDialog.style.top = (dlgTop + e.touches[0].clientY - dlgSY) + 'px';
-  }, { passive: false });
-  p.document.addEventListener('touchend', () => { dlgDrag = false; });
+  }, { passive: false, signal: helperLifetime.signal });
+  p.document.addEventListener('touchend', () => { dlgDrag = false; }, {signal:helperLifetime.signal});
 }
 
 // --- 初始化 ---
@@ -6607,6 +6699,12 @@ if (jmzqConfirmDragHandle && jmzqConfirmDialog) {
 const removeStreamPreferenceSync = installStreamPreferenceSync();
 ewcInjectFetchHook();
 
+cleaners.push(() => {
+  clearTimeout(_mvuSaveTimer);
+  removeStreamPreferenceSync?.();
+  ewcRestoreFetchHook();
+});
+if (!release.view) {
 // 2. 从 _ewcYH 恢复被MVU初始化抹掉的值
 ewcRestoreFromEwcYH();
 
@@ -6624,13 +6722,13 @@ ewcSyncMvuDom().catch(() => {});
     syncMvuNativePreset(preset);
   }
 })();
+}
 
 _jmzqPopulateWbSelect();
 syncOutputFormatFlag().then(() => checkConfig());
 // 每5秒自动检测一次配置（模型切换后呼吸灯自动跟上，无需打开面板）
 const configPollTimer = setInterval(() => {
   syncOutputFormatFlag().then(() => checkConfig());
-  updateBackendCode();
   checkWorldbookDrift();
 }, 5000);
 
@@ -6662,9 +6760,13 @@ refreshMvuConfigStatus();
 checkEjsTemplate();
 contestScheduleScan(500);
 // 导演只接受 MVU 更新完成事件，不在脚本加载时用旧快照补算，避免永远慢一轮。
+if (release.view?.plan) {
+  p._jmzqDirectorPlan = release.view.plan;
+  directorUpdateStatus(release.view.plan);
+} else {
 directorClearPrompt();
 directorUpdateStatus(null, '等待当前层MVU更新');
-
+}
 // 注册世界书状态刷新事件
 const onJmzqDone = () => { refreshUI(); checkWorldbookCount(); };
 p.document.addEventListener('jmzq-done', onJmzqDone);
@@ -6679,8 +6781,6 @@ p._jmzqCleanup = function() {
   clearTimeout(_postUpdateTimer);
   clearInterval(configPollTimer);
   clearInterval(statPollTimer);
-  removeStreamPreferenceSync?.();
-  ewcRestoreFetchHook();
   p.document.removeEventListener('mousedown', onOutsidePanelPress);
   p.document.removeEventListener('touchstart', onOutsidePanelPress);
   p.document.removeEventListener('pointermove', onBubbleMove);
@@ -6704,22 +6804,294 @@ autoSwitch();
 
 p._jmzqAutoSwitch = autoSwitch;
 
-// 资源回收：iframe卸载时清理注入的DOM和事件
-window._jmzqCleanupAll = function() {
-  try {
-    p.document.removeEventListener('jmzq-done', onJmzqDone);
-    var ids = ['jmzq-bubble','jmzq-panel','jmzq-confirm-overlay','jmzq-super-event-modal'];
-    ids.forEach(function(id) { var el = p.document.getElementById(id); if (el) el.remove(); });
-    var styles = p.document.head.querySelectorAll('style');
-    styles.forEach(function(s) { if (s.textContent && s.textContent.indexOf('jmzq-bubble') !== -1) s.remove(); });
-    if (typeof p._jmzqCleanup === 'function') try { p._jmzqCleanup(); } catch(e) {}
-    delete p._jmzqLoaded;
-  } catch(e) {}
-};
-p._jmzqWindowCleanup = window._jmzqCleanupAll;
-window.addEventListener('pagehide', window._jmzqCleanupAll);
-window.addEventListener('beforeunload', window._jmzqCleanupAll);
 
-} // end if (!p._jmzqLoaded)
+if (release.view) {
+  const view = release.view;
+  Object.assign(panel.style, {display:view.panel, left:view.left, top:view.top});
+  Object.assign(bubble.style, {display:view.display, left:view.bubbleLeft, top:view.bubbleTop});
+  if (view.panel !== 'none') revealJmzqBubble();
+}
 
-export {}
+// 查询当前分支的 GitHub 提交，按提交号加载并切换当前助手。
+function setupUpdates() {
+  const { branch, owner } = release;
+  const button = panel.querySelector('#jmzq-check-update');
+  const auto = panel.querySelector('#jmzq-auto-update');
+  auto.disabled = false;
+  const status = panel.querySelector('#jmzq-update-status');
+  const validSha = sha => typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha);
+  const validVersion = v => typeof v === 'string' && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(v);
+  function compare(version) {
+    const base = JMZQ_VERSION.split('.');
+    return version.split('.').map((n,i) => Number(n) - Number(base[i])).find(n => n !== 0) || 0;
+  }
+  const prefs = { ...jmzqContext().extensionSettings?.jmzqHelper?.updates?.[branch] };
+  button.disabled = false;
+  auto.checked = prefs.auto !== false;
+  const trigger = panel.querySelector('#jmzq-update-trigger');
+  const mask = panel.querySelector('#jmzq-update-mask');
+  const dialog = panel.querySelector('#jmzq-update-dialog');
+  const close = panel.querySelector('#jmzq-update-close');
+  const remote = panel.querySelector('#jmzq-update-remote');
+  const hint = panel.querySelector('#jmzq-update-hint');
+  const header = panel.querySelector('.jmzq-header');
+  const body = panel.querySelector('.jmzq-body');
+  function showDialog(open) {
+    mask.hidden = !open;
+    panel.classList.toggle('jmzq-updating', open);
+    header.inert = body.inert = open;
+    (open ? dialog : trigger).focus({ preventScroll:true });
+  }
+  trigger.onclick = () => showDialog(true);
+  close.onclick = () => showDialog(false);
+  mask.onclick = event => { if (event.target === mask) showDialog(false); };
+  dialog.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      showDialog(false);
+    } else if (event.key === 'Tab') {
+      event.preventDefault();
+      const controls = [close, auto, button].filter(el => !el.disabled);
+      const index = controls.indexOf(event.target);
+      controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
+    }
+  };
+  function syncHint() {
+    hint.textContent = auto.checked ? '每 10 分钟检查' : '仅手动检查';
+  }
+  function showRemote(text, state = '') {
+    remote.textContent = text;
+    dialog.dataset.result = state;
+  }
+  syncHint();
+  if (release.view?.updateOpen && panel.style.display !== 'none') showDialog(true);
+
+
+  function tell(message, bad = false) {
+    status.textContent = message;
+    status.style.color = bad ? '#f2ad87' : '#9bacc2';
+  }
+  function save() {
+    try {
+      const ctx = jmzqContext();
+      const store = ctx.extensionSettings.jmzqHelper ??= {};
+      (store.updates ??= {})[branch] = { auto:auto.checked, sha:prefs.sha, version:prefs.version };
+      const persist = ctx.saveSettingsDebounced || _saveSettingsFn;
+      if (!persist) throw Error('无法保存');
+      Promise.resolve(persist.call(ctx)).catch(() => tell('设置保存失败，仅本次生效。', true));
+    } catch { tell('设置保存失败，仅本次生效。', true); }
+  }
+  const period = 600000;
+  let next = Date.now() + (release.sha || release.failed ? period : 3500);
+  let job = null, candidate = null, retry, generating = false;
+  const ctx = jmzqContext();
+  const emitter = ctx.eventSource;
+  if (emitter?.on && emitter.removeListener) {
+    for (const name of ['GENERATION_STARTED','GENERATION_ENDED','GENERATION_STOPPED']) {
+      const event = ctx.eventTypes?.[name] || name.toLowerCase();
+      const fn = () => { generating = name === 'GENERATION_STARTED'; };
+      emitter.on(event, fn);
+      cleaners.push(() => emitter.removeListener(event, fn));
+    }
+  }
+  function active() {
+    return !helperLifetime.signal.aborted && p._jmzqLoaded === dispose &&
+      panel.isConnected && (owner == null || jmzqContext().characterId === owner);
+  }
+  function idle() {
+    const c = jmzqContext();
+    const stop = p.document.getElementById('mes_stop');
+    return !generating && !(typeof c.isGenerating === 'function' ? c.isGenerating() : c.isGenerating) && c.isSending !== true &&
+      !(c.streamingProcessor?.isFinished === false && !c.streamingProcessor.isStopped) &&
+      !stop?.getClientRects().length && !(p.Mvu || globalThis.Mvu)?.isDuringExtraAnalysis?.() &&
+      !_runningPromise && !_pendingSwitch && !pendingParentCalls && !pendingConfig &&
+      !dragBubble && !dragPanel && !mvuApplyBtn.disabled && !mvuFetchModelsBtn.disabled &&
+      !_contestGenerationActive && !_contestProcessing && !_contestWritingMessage && !_directorWritingMessage && !pendingDirectorWrites &&
+      !p._jmzqDirectorInFlightPlan && !p.document.getElementById('jmzq-super-event-modal') &&
+      jmzqConfirmOverlay.style.display === 'none';
+  }
+  function reset() {
+    clearTimeout(retry);
+    job?.abort();
+    job = null;
+    button.disabled = false;
+    button.textContent = candidate ? '更新至 v' + candidate.version : dialog.dataset.result === 'latest' ? '重新检查' : '检查更新';
+  }
+  function cancel() {
+    candidate = null;
+    reset();
+  }
+  cleaners.push(cancel);
+  async function read(url, task, json = false) {
+    const req = new AbortController();
+    const abort = () => req.abort();
+    task.signal.addEventListener('abort', abort, { once:true });
+    const timer = setTimeout(abort, 10000);
+    try {
+      const res = await fetch(url, { signal:req.signal, cache:'no-store', credentials:'omit', redirect:'error' });
+      if (!res.ok) throw Error('HTTP ' + res.status);
+      return json ? await res.json() : await res.text();
+    } finally {
+      clearTimeout(timer);
+      task.signal.removeEventListener('abort', abort);
+    }
+  }
+  async function download(sha, task) {
+    const path = '/' + encodeURIComponent('缄默之秋配置小助手.min.js');
+    const repo = 'NLKASHEI/233456';
+    for (const root of [
+      'https://raw.githubusercontent.com/' + repo + '/' + sha,
+      'https://cdn.jsdelivr.net/gh/' + repo + '@' + sha,
+      'https://testingcf.jsdelivr.net/gh/' + repo + '@' + sha,
+    ]) {
+      if (task.signal.aborted || !active()) throw Error('已取消');
+      try {
+        const source = await read(root + path, task);
+        const version = source.match(/JMZQ_RELEASE:(\d+\.\d+\.\d+)(?![\d.])/)?.[1];
+        if (validVersion(version) && source.includes('jmzq-panel') && !/^\s*</.test(source)) {
+          return { sha, version, source };
+        }
+      } catch {}
+    }
+    throw Error('下载或校验失败');
+  }
+  async function stage(item) {
+    if (!item.source.includes(JMZQ_PROTOCOL)) throw Error('缺少热更新接口');
+    const url = URL.createObjectURL(new Blob([item.source], { type:'text/javascript' }));
+    try {
+      const mod = await import(url + '#jmzq-stage');
+      if (mod.protocol !== JMZQ_PROTOCOL || mod.version !== item.version || typeof mod.activate !== 'function') {
+        throw Error('版本不符');
+      }
+      return mod;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  // 交接前再核对角色和会话。旧模块仍可重新挂载，无须重新下载。
+  async function apply(task, mod, item, manual) {
+    if (job !== task) return;
+    if (!active()) { cancel(); return; }
+    if (!idle() || p.document.hidden || (!manual && panel.style.display !== 'none')) {
+      tell(manual ? '新版已就绪，等待本轮操作结束。' : '新版已就绪，收起面板并等本轮结束后更新。');
+      retry = setTimeout(() => {
+        apply(task, mod, item, manual).catch(() => {
+          if (job === task) { cancel(); tell('更新已取消，请稍后重试。', true); }
+        });
+      }, 1200);
+      return;
+    }
+    const view = { updateOpen:!mask.hidden, worldbook:_jmzqManualWbName, bubbleLeft:bubble.style.left, bubbleTop:bubble.style.top, plan:p._jmzqDirectorPlan, directorTargets:_directorOwnedTargets, display:bubble.style.display, panel:panel.style.display, left:panel.style.left, top:panel.style.top };
+    const options = { branch, owner, view };
+    dispose();
+    try {
+      const installed = await mod.activate({ ...options, sha:item.sha });
+      if (installed?.version !== item.version) {
+        installed?.dispose?.();
+        throw Error('启动版本不符');
+      }
+    } catch (e) {
+      if (p._jmzqLoaded || !window.document.defaultView || !p.document.body ||
+          (owner != null && jmzqContext().characterId !== owner)) return;
+      await activateJmzq({ ...options, failed:true });
+    }
+  }
+  async function check(manual, restore = false) {
+    if (job || !active()) return;
+    const task = job = new AbortController();
+    const live = () => job === task && active();
+    next = Date.now() + period;
+    button.disabled = true;
+    button.textContent = '检查中…';
+    if (!candidate) showRemote('正在获取…');
+    let waiting = false;
+    try {
+      let item = manual ? candidate : null;
+      candidate = null;
+      if (!item) {
+        let sha = prefs.sha;
+        if (!restore) {
+          tell('正在查询 GitHub · ' + branch);
+          const ref = await read('https://api.github.com/repos/NLKASHEI/233456/git/ref/heads/' + encodeURIComponent(branch) +
+            '?jmzq=' + Date.now(), task, true);
+          if (!live()) return;
+          sha = ref?.object?.sha;
+          if (ref?.ref !== 'refs/heads/' + branch || ref.object?.type !== 'commit' || !validSha(sha)) {
+            throw Error('GitHub 提交无效');
+          }
+          if (sha === prefs.sha && prefs.version === JMZQ_VERSION) {
+            showRemote('v' + JMZQ_VERSION + ' · 已是最新', 'latest');
+            tell(''); return;
+          }
+        }
+        if (!validSha(sha)) throw Error('无效提交');
+        tell(restore ? '正在恢复已安装版本…' : '正在核对版本…');
+        item = await download(sha, task);
+        if (!live()) return;
+        if (restore && prefs.version !== item.version) throw Error('版本不符');
+        const diff = compare(item.version);
+        if (diff > 0) showRemote('v' + item.version + ' · 可更新', 'new');
+        else if (!diff) showRemote('v' + item.version + ' · 已是最新', 'latest');
+        else showRemote('v' + item.version);
+        if (diff <= 0) {
+          tell(diff ? '当前版本较新，继续使用。' : '');
+          if (!diff) { prefs.sha = sha; prefs.version = JMZQ_VERSION; save(); }
+          return;
+        }
+        if (manual) {
+          candidate = item;
+          tell('');
+          return;
+        }
+      }
+      button.textContent = '准备更新';
+      const mod = await stage(item);
+      if (!live()) return;
+      button.textContent = '等待更新';
+      waiting = true;
+      await apply(task, mod, item, manual);
+    } catch (e) {
+      waiting = false;
+      if (live()) showRemote('获取失败');
+      if (live()) tell(/HTTP (403|429)/.test(e.message) ? 'GitHub 拒绝访问或限流，请稍后重试。' :
+        '更新失败，继续使用当前版本。' + (e.name === 'AbortError' ? '连接超时。' : ''), true);
+      if (restore) next = Date.now() + 30000;
+    } finally {
+      if (job === task && !waiting) reset();
+    }
+  }
+  button.onclick = () => check(true);
+  auto.onchange = () => {
+    cancel();
+    syncHint();
+    showRemote('尚未检查');
+    tell('');
+    save();
+    if (auto.checked) void check(false);
+  };
+  if (release.failed) {
+    tell('新版启动失败，已恢复原版。', true);
+    prefs.sha = undefined; prefs.version = undefined; save();
+  } else if (release.sha) {
+    prefs.sha = release.sha; prefs.version = JMZQ_VERSION;
+    showRemote('v' + JMZQ_VERSION);
+    tell('已更新至 v' + JMZQ_VERSION + '。');
+    save();
+  } else if (validSha(prefs.sha) && validVersion(prefs.version) && compare(prefs.version) > 0) {
+    void check(false, true);
+  }
+  function poll() {
+    if (auto.checked && !candidate && Date.now() >= next && !p.document.hidden) void check(false);
+  }
+  const first = setTimeout(poll, 3600);
+  const timer = setInterval(poll, 30000);
+  cleaners.push(() => { clearTimeout(first); clearInterval(timer); });
+}
+
+setupUpdates();
+}
+
+export { JMZQ_VERSION as version, JMZQ_PROTOCOL as protocol, activateJmzq as activate };
+if (!import.meta.url.endsWith('#jmzq-stage') && !p._jmzqLoaded) {
+  const branch = decodeURI(import.meta.url.split(/[?#]/)[0]).match(/\/NLKASHEI\/233456(?:@|\/)(open|main|master|experiment|FINA|备份)\//)?.[1] || 'FINA';
+  await activateJmzq({ branch, owner:jmzqContext().characterId });
+}
