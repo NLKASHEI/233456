@@ -3,8 +3,8 @@
 //   await import('https://cdn.jsdelivr.net/gh/NLKASHEI/233456@FINA/缄默之秋配置小助手.min.js?t=' + Date.now())
 // ═══════════════════════════════════════════════════════════
 
-const JMZQ_VERSION = '3.6.6';
-const JMZQ_RELEASE_MARKER = 'JMZQ_RELEASE:3.6.6';
+const JMZQ_VERSION = '3.6.7';
+const JMZQ_RELEASE_MARKER = 'JMZQ_RELEASE:3.6.7';
 const EXTRA_MODEL_RECOMMENDATION = 'Gemini 3.8F / Doubao Seed 2.1 Lite / GLM 5.3F';
 const WORLDBOOK_NAME = '缄默之秋3.5';
 // 首选新名称，同时兼容已经导入过的旧名称，避免助手把实际世界书误判为“未选择”。
@@ -239,7 +239,7 @@ function _jmzqOnWbResolved(name) {
   }
   if (manualWbLabel) { manualWbLabel.textContent = '当前世界书'; manualWbLabel.style.color = '#4ade80'; }
   if (statusText) { statusText.textContent = name; statusText.style.color = '#4ade80'; }
-  if (bubble) bubble.classList.remove('warn');
+  if (bubble && !configStatus.classList.contains('warn')) bubble.classList.remove('warn');
 }
 
 // 世界书自动检测失败 → 爆红光、标签变红警告
@@ -1076,6 +1076,7 @@ p.document.body.insertAdjacentHTML('beforeend', `
         <button class="jmzq-btn primary" id="jmzq-mvu-apply">应用配置（刷新页面）</button>
         </div><!-- end jmzq-mvu-manual-panel -->
         <div id="jmzq-mvu-status" style="font-size:11px;color:#8a7060;margin-top:6px;text-align:center;line-height:1.6;"></div>
+        <div id="jmzq-mvu-request-advice" hidden style="font-size:11px;color:#d4af37;line-height:1.6;margin-top:4px;"></div>
       </div>
       <div style="text-align:center;padding:14px 16px 16px;border-top:1px solid rgba(0,0,0,0.06);margin-top:6px;">
         <div style="font-size:11px;color:#8a7060;letter-spacing:0.5px;margin-bottom:2px;">DISCORD · 类脑社区 · NLKASHEI</div>
@@ -1259,6 +1260,24 @@ function fillExtraModelOptions(select, ids) {
   select.replaceChildren(options);
 }
 
+const MVU_RECOMMENDED_MIN_LENGTH = 50;
+const mvuRequestAdvice = p.document.getElementById('jmzq-mvu-request-advice');
+
+// 只有一键最优写入推荐值。日常检测不改配置，也不把这两项计入异常。
+function refreshMvuRequestAdvice(cfg) {
+  const tips = [];
+  if (cfg?.更新方式 === '额外模型解析') {
+    const em = cfg.额外模型解析配置 || {};
+    if (em.启用自动请求 === false) tips.push('开启自动请求');
+    if (supportsMvuMinRequestLength(em) && Number(em.最小请求字数 ?? 0) !== MVU_RECOMMENDED_MIN_LENGTH) {
+      tips.push('将最小请求字数设为 ' + MVU_RECOMMENDED_MIN_LENGTH + ' 字');
+    }
+  }
+  const text = tips.length ? '建议：' + tips.join('，') + '。可按需调整。' : '';
+  if (mvuRequestAdvice.textContent !== text) mvuRequestAdvice.textContent = text;
+  mvuRequestAdvice.hidden = !text;
+}
+
 function supportsMvuMinRequestLength(settings) {
   // 新版 MVU 同时提供触发标签。旧配置可能已被小助手写入字数字段，不能用它判断支持情况。
   return typeof settings?.触发标签 === 'string';
@@ -1266,7 +1285,6 @@ function supportsMvuMinRequestLength(settings) {
 
 function getMvuExtraConfigIssues(em) {
   const issues = [];
-  if (em.启用自动请求 !== true) issues.push('自动请求未开启');
   const name = String(em.模型名称 || '');
   if (/gemini/i.test(name)) {
     if (em.随机头部 !== true) issues.push('Gemini 应开启随机头部');
@@ -1303,7 +1321,9 @@ function getMvuConfigIssues(cfg) {
 function checkConfig() {
   try {
     if (panel.style.display !== 'none') updateBackendCode();
-    const issues = getMvuConfigIssues(getMvuCfg());
+    const cfg = getMvuCfg();
+    refreshMvuRequestAdvice(cfg);
+    const issues = getMvuConfigIssues(cfg);
 
     const ejs = SillyTavern?.extensionSettings?.EjsTemplate;
     const disabled = SillyTavern.extensionSettings.disabledExtensions || [];
@@ -1722,6 +1742,7 @@ function syncMvuToForm(cfg) {
   if (mvuCloseThinking) mvuCloseThinking.checked = !!em.关闭thinking;
   mvuRequestMode.value = em.请求方式 || bu.请求方式 || '依次请求，失败后重试';
   mvuRequestCount.value = em.请求次数 ?? bu.请求次数 ?? 1;
+  refreshMvuRequestAdvice(cfg);
   mvuAutoRequest.checked = em.启用自动请求 ?? bu.启用自动请求 ?? true;
   mvuMinRequestLength.disabled = !supportsMvuMinRequestLength(em);
   mvuMinRequestLength.title = mvuMinRequestLength.disabled ? '当前 MVU 版本不支持最小请求字数' : '';
@@ -2145,12 +2166,12 @@ async function mvuLiveApply(cfg) {
         return keys.every(function(key) { return expected[key] === undefined || actual?.[key] === expected[key]; });
       }
       if (!st || st.更新方式 !== cfg.更新方式
-        || !matches(emCfg, st.额外模型解析配置, ['模型来源', '模型名称', '破限方案', '启用自动请求'])
+        || !matches(emCfg, st.额外模型解析配置, ['模型来源', '模型名称', '破限方案'])
         || (emCfg.破限方案 === '使用其他预设' && (emCfg.其他预设名称 || emCfg.预设名称) &&
           (st.额外模型解析配置?.其他预设名称 || st.额外模型解析配置?.预设名称) !== (emCfg.其他预设名称 || emCfg.预设名称))) return { ok: false };
       var effective = store.effective_settings || st;
       var overridden = effective.更新方式 !== st.更新方式
-        || !matches(emCfg, effective.额外模型解析配置, ['启用自动请求']);
+        || (cfg.更新方式 === '额外模型解析' && !matches(emCfg, effective.额外模型解析配置, ['启用自动请求']));
       return { ok: true, overridden: overridden };
     } catch (e) { return { ok: false }; }
   })()`, 5000);
@@ -2587,6 +2608,7 @@ async function fetchModelsInDialog() {
 let _mvuSaveTimer = null;
 function onMvuFieldChange() {
   writeMvuConfig();
+  refreshMvuRequestAdvice(getMvuCfg());
   updateBackendCode();
   mvuStatus.textContent = '已修改，待保存...';
   refreshMvuAdvancedVisibility();
@@ -2777,7 +2799,7 @@ async function applyOptimalMvuConfig() {
     em.请求方式 = '依次请求，失败后重试';
     em.请求次数 = 1;
     em.启用自动请求 = true;
-    if (supportsMvuMinRequestLength(em)) em.最小请求字数 ??= 50;
+    if (supportsMvuMinRequestLength(em)) em.最小请求字数 = MVU_RECOMMENDED_MIN_LENGTH;
     em.最大回复token数 = 65535;
     em.温度 = 1;
     em.频率惩罚 = 0;
@@ -6484,7 +6506,7 @@ manualWbApply.addEventListener('click', () => {
   _jmzqManualWbName = name;
   if (manualWbLabel) { manualWbLabel.textContent = '当前世界书（手动选择）'; manualWbLabel.style.color = '#4ade80'; }
   if (statusText) { statusText.textContent = name; statusText.style.color = '#4ade80'; }
-  if (bubble) bubble.classList.remove('warn');
+  if (bubble && !configStatus.classList.contains('warn')) bubble.classList.remove('warn');
   showToast('已切换: ' + name);
   autoSwitch();
 });
