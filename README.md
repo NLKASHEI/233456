@@ -37,6 +37,10 @@
 
 **都找到 GitHub 了，还要继续拿模型名字和超低价当保证吗？** 真想用中转，至少找官网、API 文档、计费规则和合作记录能够公开查询的平台。
 
+### 想破解截断逻辑？
+
+可以，随便改，但你估计得用点自己的脑子。
+
 ### 可关注的 API 服务
 
 - **[Command Code](https://commandcode.ai/docs/provider)** — 提供公开的 Provider API，支持多种模型、按量计费及用量查询；[官网说明](https://commandcode.ai/zh/provider)。
